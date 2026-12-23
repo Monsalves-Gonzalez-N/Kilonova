@@ -105,7 +105,8 @@ def build_window_from_model(
     noise_seed=None,
     visit_index_offset=0,
 ):
-    """Grilla fija NUMBER_OF_EPOCHS épocas × bandas del tier desde la primera detección S/N>=5.
+    """Grilla fija NUMBER_OF_EPOCHS épocas × bandas del tier desde la primera detección S/N>=5
+    (S/N MEDIDO: flujo realizado sobre su error; `snr_expected` guarda el S/N del flujo verdadero).
     Magnitud observada = realización ruidosa en espacio de FLUJO -> mag. Filas no observadas por la
     cadencia llevan observed=False y mag_observed/mag_err = NaN (pero conservan mag_true del modelo).
     Si base_epochs es None se deriva del rango MJD del modelo (camino OpenUniverse); si se pasa, se usa
@@ -159,7 +160,11 @@ def build_window_from_model(
         flux_error = flux_error_electrons(flux_true, noise_floor_by_band[band])
         return zeropoint, exposure, flux_true, flux_error
 
-    # Paso 1: SNR/detección en las (visita, banda) observadas (con jitter), para hallar la 1ª detección.
+    # Step 1: one noise realization per observed (visit, band) over the WHOLE light curve, drawn
+    # before the window is anchored. The detection is decided on the measured S/N (realized flux
+    # over its error), so a source at expected S/N = 5 is detected half of the time and one just
+    # below the threshold can fluctuate above it. The window rows below reuse these realizations.
+    flux_observed_by_visit = {}
     detection_mjds = []
     for band in constants["bands"]:
         if band not in model:
@@ -172,7 +177,9 @@ def build_window_from_model(
         mag_true_epochs = nearest_model_magnitude(band_mjd, band_mag, epochs)
         for epoch_mjd, mag_true in zip(epochs, mag_true_epochs, strict=True):
             _, _, flux_true, flux_error = observation_quantities(band, epoch_mjd, mag_true)
-            if flux_true / flux_error >= SNR_DETECTION:
+            flux_observed = flux_true + noise_rng.normal(0.0, flux_error)
+            flux_observed_by_visit[(band, round(float(epoch_mjd), 6))] = flux_observed
+            if flux_observed / flux_error >= SNR_DETECTION:
                 detection_mjds.append(epoch_mjd)
     if len(detection_mjds) == 0:
         return None
@@ -218,16 +225,17 @@ def build_window_from_model(
                 "mag_observed": np.nan,
                 "mag_err": np.nan,
                 "snr": np.nan,
+                "snr_expected": np.nan,
                 "detected": False,
                 "mag_limit_5sigma": np.nan,
             }
             if row["observed"]:
                 zeropoint, exposure, flux_true, flux_error = observation_quantities(band, epoch_mjd, mag_true)
-                snr = flux_true / flux_error
-                flux_observed = flux_true + noise_rng.normal(0.0, flux_error)
+                flux_observed = flux_observed_by_visit[(band, round(float(epoch_mjd), 6))]
+                snr = flux_observed / flux_error
                 row["snr"] = snr
-                # Sin flujo no hay error de magnitud que reportar (1.0857/0). Los OU nunca llegan
-                # aqui: con mag_true finita el flujo siempre es > 0.
+                row["snr_expected"] = flux_true / flux_error
+                # A non-positive realized flux has no magnitude error to report (1.0857/snr).
                 row["mag_err"] = 1.0857 / snr if snr > 0 else np.nan
                 row["detected"] = bool(snr >= SNR_DETECTION)
                 row["mag_limit_5sigma"] = limiting_magnitude_5sigma(flux_error, exposure, zeropoint)
@@ -265,6 +273,16 @@ def load_lanl_wavelength_grid(lanl_spectra_path):
     if wavelength_bytes is None:
         raise RuntimeError(f"{lanl_spectra_path}: falta la metadata wavelength_rest_aa")
     return np.frombuffer(wavelength_bytes, dtype=np.float32).astype(float)
+
+
+def build_redshift_grid(redshift_min, redshift_max, number_of_redshifts, spacing):
+    if spacing == "linear":
+        return np.linspace(redshift_min, redshift_max, number_of_redshifts)
+    if spacing == "log":
+        if redshift_min <= 0:
+            raise ValueError("log spacing requires redshift_min > 0")
+        return np.geomspace(redshift_min, redshift_max, number_of_redshifts)
+    raise ValueError(f"unknown spacing: {spacing!r}")
 
 
 def load_lanl_catalog_metadata(lanl_spectra_path):
@@ -431,9 +449,17 @@ def kn_model_from_spectra(realization, simulation_spectra, simulation_time_grids
     simulation_id = realization["simulation_id"]
     base_epochs = realization["explosion_offset_days"] + BASE_CADENCE_DAYS * np.arange(N_KN_VISITS)
 
+    _, simulation_time_days = simulation_time_grids[int(simulation_id)]
+    first_spectrum_days = simulation_time_days.min()
+    last_spectrum_days = simulation_time_days.max()
+
     magnitudes_by_band = {band: np.full(len(base_epochs), np.nan) for band in bands}
     for epoch_position, base_epoch in enumerate(base_epochs):
         rest_phase_days = base_epoch / (1.0 + redshift)
+        # A visit outside the temporal coverage of the simulation stays NaN (not observed) instead
+        # of borrowing the first or last spectrum: the nearest-phase lookup has no bounds.
+        if rest_phase_days < first_spectrum_days or rest_phase_days > last_spectrum_days:
+            continue
         time_index = nearest_time_index(simulation_time_grids, simulation_id, rest_phase_days)
         flux_rest = simulation_spectra.get((angle_index, time_index))
         if flux_rest is None:

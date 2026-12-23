@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from kilonova.simulation import early_windows
@@ -81,8 +82,8 @@ def test_band_without_flux_stays_observed_as_upper_limit(tier_constants):
     anchor_rows = window[window["band"] == anchor_band]
     assert anchor_rows["observed"].all()
     assert not anchor_rows["detected"].any()
-    assert (anchor_rows["snr"] == 0.0).all()
-    assert anchor_rows["mag_err"].isna().all()  # 1.0857/snr is meaningless with no flux
+    assert (anchor_rows["snr_expected"] == 0.0).all()
+    assert (anchor_rows["snr"].abs() < early_windows.SNR_DETECTION).all()  # noise-only measurement
     assert np.isfinite(anchor_rows["mag_limit_5sigma"]).all()
     assert np.isfinite(anchor_rows["mag_observed"]).all()
 
@@ -203,3 +204,42 @@ def test_collect_object_records_drops_fixmag_and_limits(field_catalog_parquet):
     records = early_windows.collect_object_records(field_catalog_parquet)
     assert [record[0] for record in records] == [1, 2, 3]  # gentype 99 dropped
     assert early_windows.collect_object_records(field_catalog_parquet, limit=2) == records[:2]
+
+
+def test_detection_uses_the_measured_signal_to_noise(tier_constants):
+    """The detection flag follows the realized flux, not the expected one: at the threshold the
+    noise moves observations across it in both directions, and the window is anchored on the
+    first measured detection."""
+    from kilonova.photometry import roman_noise
+
+    band = tier_constants["anchor_band"]
+    magnitude_grid = np.linspace(20.0, 45.0, 50001)
+    flux_grid = roman_noise.source_flux_electrons(
+        magnitude_grid, tier_constants["exposure_time"][band], tier_constants["zeropoint"][band]
+    )
+    expected_snr_grid = flux_grid / roman_noise.flux_error_electrons(
+        flux_grid, tier_constants["noise_floor_variance"][band]
+    )
+    threshold_magnitude = magnitude_grid[np.argmin(np.abs(expected_snr_grid - early_windows.SNR_DETECTION))]
+
+    windows = []
+    for noise_seed in range(200):
+        window = early_windows.build_window_from_model(
+            "123",
+            bright_model(tier_constants["bands"], magnitude=threshold_magnitude),
+            tier_constants,
+            redshift=0.2,
+            gentype=10,
+            noise_seed=noise_seed,
+        )
+        if window is not None:
+            windows.append(window)
+    observed = pd.concat(windows)
+    observed = observed[observed["observed"]]
+
+    assert (observed["detected"] == (observed["snr"] >= early_windows.SNR_DETECTION)).all()
+    expected_detection = observed["snr_expected"] >= early_windows.SNR_DETECTION
+    assert (observed["detected"] & ~expected_detection).any()
+    assert (~observed["detected"] & expected_detection).any()
+    for window in windows:
+        assert window.loc[window["epoch"] == 1, "detected"].any()
