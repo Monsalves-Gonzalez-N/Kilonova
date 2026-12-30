@@ -1,17 +1,17 @@
 """Training overview diagram: one figure that follows a kilonova from its light curve to the classifier.
 
-Five panels in pipeline order. The flow snakes through the figure so that every arrow between
-panels is short. Top row, left to right: (a) input light curve, (b) token tensor. Right column,
-top to bottom: (c) encoding of one token of that tensor, (d) input sequence. Left column, bottom
-to top: (e) encoder block and classifier, under the light curve.
+Four panels in pipeline order. Top row: (a) input light curve, (b) embedding of one token: band and
+type embeddings concatenated with the numbers, then Time2Vec. Middle: (c) input sequence. Bottom:
+(d) encoder block laid out right to left, the classification head and its two outputs.
 
 The example is one kilonova of the LANL grid, same event, viewing angle and noise seed as
 plot_kilonova_token_diagram.py. Panel (a) draws the noiseless light curve of every Roman band and
-the detections of the three deep-tier visits. Panel (b) holds the raw, un-normalised token values
-of visit 1, tokenised with the live _vectorize_tokens. Panels (c) to (e) follow TokenEmbedding,
-GlobalTokens and the encoder of training/model.py.
+the detections of the three deep-tier visits. Panel (b) follows one standardized token of visit 3,
+tokenised with the live _vectorize_tokens. Panels (b) to (d) follow TokenEmbedding, GlobalTokens
+and the encoder of training/model.py.
 """
 
+import json
 import os
 import sys
 
@@ -19,7 +19,6 @@ import matplotlib.patheffects as patheffects
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Rectangle
 from plot_kilonova_examples import load_ejecta_catalog, select_simulation
 from plot_kilonova_token_diagram import (
@@ -47,8 +46,6 @@ from openuniverse_data import BAND_TO_INDEX, TOKEN_TYPE_TO_INDEX, _vectorize_tok
 from plot_architecture_diagram import (  # noqa: E402
     BLUE_EDGE,
     BLUE_FILL,
-    BOX_HEIGHT,
-    COLUMN_X,
     GREEN_EDGE,
     GREEN_FILL,
     LINE_COLOR,
@@ -56,28 +53,28 @@ from plot_architecture_diagram import (  # noqa: E402
     ORANGE_FILL,
     PANEL_EDGE,
     PANEL_FILL,
-    PANEL_HALF_WIDTH,
     YELLOW_EDGE,
     YELLOW_FILL,
-    draw_arrow,
-    draw_box,
     draw_polyline_arrow,
-    draw_residual,
     draw_sum_symbol,
 )
 
 OUTPUT_PATH = os.path.join(REPOSITORY_ROOT, "data", "openuniverse", "training_diagram.pdf")
+# train-split statistics paired with the live checkpoint
+NORMALIZATION_PATH = os.path.join(REPOSITORY_ROOT, "data", "openuniverse", "normalization.json")
 
 # The module constants in training/model.py are defaults that the training command line can
 # override, so the checkpoint is the only record of what was trained.
 CHECKPOINT_PATH = os.path.join(REPOSITORY_ROOT, "training", "checkpoints", "kilonova_transformer-soup.ckpt")
-TRAINED_HYPERPARAMETERS = torch.load(CHECKPOINT_PATH, map_location="cpu", weights_only=False)[
-    "hyper_parameters"
-]
+TRAINED_CHECKPOINT = torch.load(CHECKPOINT_PATH, map_location="cpu", weights_only=False)
+TRAINED_HYPERPARAMETERS = TRAINED_CHECKPOINT["hyper_parameters"]
+TRAINED_WEIGHTS = TRAINED_CHECKPOINT["state_dict"]
 D_MODEL = TRAINED_HYPERPARAMETERS["d_model"]
 D_FEEDFORWARD = TRAINED_HYPERPARAMETERS["d_feedforward"]
 NUM_HEADS = TRAINED_HYPERPARAMETERS["num_heads"]
 NUM_LAYERS = TRAINED_HYPERPARAMETERS["num_layers"]
+BAND_EMBEDDING_DIMENSION = TRAINED_WEIGHTS["model.token_embedding.band_embedding.weight"].shape[1]
+TYPE_EMBEDDING_DIMENSION = TRAINED_WEIGHTS["model.token_embedding.token_type_embedding.weight"].shape[1]
 
 # ---- the example kilonova
 TIER = "deep"
@@ -86,9 +83,12 @@ REDSHIFT = 0.05
 NUMBER_OF_VISITS = 3
 FIRST_VISIT_DAYS_SINCE_MERGER = 1.0
 BAND_LETTERS = ["R", "Z", "Y", "J", "H", "F"]
-# the token that panel (c) encodes and panel (d) highlights
-ENCODED_BAND_LETTER = "Z"
-FIELD_NAMES = [r"$\Delta t$", "band", "type", r"$m$", "$\\sigma_m$\n[mmag]", r"mask$_m$", r"mask$_\sigma$"]
+# the token that panel (b) encodes: a detection of the last visit, whose cell lies right below (b)
+ENCODED_BAND_LETTER = "Y"
+ENCODED_VISIT_INDEX = 2
+# symbols of the token equation (eq:token) in the paper
+FIELD_NAMES = [r"$\Delta t$", r"$b$", r"$q$", r"$m$", r"$\sigma$", r"$\mu^{(m)}$", r"$\mu^{(\sigma)}$"]
+BAND_FIELD_INDEX = 1
 MILLIMAGNITUDES_PER_MAGNITUDE = 1000
 INDEX_TO_TOKEN_TYPE = {index: token_type for token_type, index in TOKEN_TYPE_TO_INDEX.items()}
 INDEX_TO_BAND_LETTER = {index: letter for letter, index in BAND_TO_INDEX.items()}
@@ -98,61 +98,85 @@ NUMBER_OF_MAGNITUDE_TICKS = 7
 TIME_PADDING_DAYS = 1.5
 TIME_TICK_SPACING_DAYS = 2
 
-# ---- panel (b): token tensor
-CELL = 1.0
-# the magnitude needs five characters and the other cells one, so the columns are not equally wide
-COLUMN_WIDTHS = [0.8, 1.0, 0.95, 1.7, 1.35, 1.4, 1.4]
-COLUMN_EDGES = [sum(COLUMN_WIDTHS[:index]) for index in range(len(COLUMN_WIDTHS) + 1)]
-COLUMN_CENTERS = [(left + right) / 2 for left, right in zip(COLUMN_EDGES[:-1], COLUMN_EDGES[1:], strict=True)]
-GRID_WIDTH = COLUMN_EDGES[-1]
-# shift of each visit grid behind the previous one, in cell units (back grids recede down-right)
-CHANNEL_OFFSET = (0.55, -0.45)
-
-# ---- panel (c): token encoding
-RAW_CELL_WIDTH = 0.78
-RAW_CELL_HEIGHT = 0.5
-# room above the token row for its field names, the tallest of which takes two lines
-FIELD_NAMES_HEIGHT = 0.72
-OPERATION_BOX_HEIGHT = 0.5
-VECTOR_CELL = 0.3
-# cells drawn before and after the ellipsis of the D_MODEL vector
-SHOWN_VECTOR_CELLS = (5, 2)
-THIN_ARROW_STYLE = dict(arrowstyle="-|>", mutation_scale=10, linewidth=1.0, color="black")
-
-# ---- panel (d): input sequence
-SEQUENCE_BAR_WIDTH = 0.5
-SEQUENCE_BAR_HEIGHT = 1.6
-GLOBAL_FILL = "0.88"
-
-# ---- composition
-FIGURE_WIDTH = 11.5
-FIGURE_HEIGHT = 11.5
-# panel rectangles in inches: (left, bottom, width, height). The token tensor is then shifted
-# sideways until it sits on the vertical line of the token row below it.
-INPUT_RECTANGLE = (0.85, 7.7, 3.4, 3.4)
-TOKENS_RECTANGLE = (5.6, 7.25, 5.6, 3.8)
-TOKEN_ENCODING_RECTANGLE = (5.4, 2.85, 5.2, 4.0)
-SEQUENCE_RECTANGLE = (4.25, 0.1, 7.05, 2.15)
-ENCODER_RECTANGLE = (0.4, 1.95, 4.0, 4.8)
-# text sizes, chosen so that every panel reads like the encoder
-INPUT_TICK_LABEL_SIZE = 13
-INPUT_AXIS_LABEL_SIZE = 14
-INPUT_BAND_LABEL_SCALE = 1.33
-TOKENS_TEXT_SCALE = 1.6
-# the field names are as wide as their column, so they cannot grow with the cell values
-TOKENS_FIELD_NAME_SCALE = 1.1
-TOKENS_VISIT_LABEL_SCALE = 1.3
-TOKEN_ENCODING_TEXT_SCALE = 1.4
-TOKEN_ENCODING_FIELD_NAME_SCALE = 1.1
-SEQUENCE_TEXT_SCALE = 1.6
-ENCODER_TEXT_SCALE = 1.1
+# ---- composition: one equal-aspect axes over the whole figure, data units are inches
+FIGURE_WIDTH = 12.7
+FIGURE_TOP = 10.7
+FIGURE_BOTTOM = 0.95
+FIGURE_HEIGHT = FIGURE_TOP - FIGURE_BOTTOM
+INPUT_RECTANGLE = (0.6, 6.45, 3.7, 3.75)
+TEXT_SIZE = 12.5
+MATH_TEXT_SIZE = 17
 PANEL_LABEL_SIZE = 16
+INPUT_TICK_LABEL_SIZE = 13.5
+INPUT_AXIS_LABEL_SIZE = 14.5
+INPUT_BAND_LABEL_SCALE = 1.45
 CONNECTOR_COLOR = "0.35"
 CONNECTOR_WIDTH = 2.2
-# inches
-BAND_LABEL_CLEARANCE = 1.0
-CONNECTOR_GAP = 0.1
-ENCODING_TO_SEQUENCE_DROP = 0.3
+
+# ---- panel (b): embedding of one token
+TOKEN_CENTER_X = 8.95
+VISIT_COLORS = [("#ddd6f0", "#8d7fc4"), ("#d3e9f6", "#5f9ec4"), ("#f7f1c8", "#c9bd5a")]
+# observation embedding: b and q are looked up in learned tables, then concatenated with the numbers
+EMBEDDING_BOTTOM = 6.8
+EMBEDDING_TOP = INPUT_RECTANGLE[1] + INPUT_RECTANGLE[3]  # level with panel (a)
+EMBEDDING_WIDTH = 6.3
+VECTOR_BOTTOM = 8.6
+VECTOR_HEIGHT = 0.42
+EMBEDDING_CELL_WIDTH = 0.3
+NUMBER_CELL_WIDTH = 0.6
+VECTOR_GROUP_GAP = 0.35
+CONCATENATION_Y = 8.3
+LINEAR_CENTER_Y = 7.45
+LINEAR_WIDTH = 2.2
+LINEAR_HEIGHT = 0.46
+TYPE_EMBEDDING_FILL = "0.8"
+SUM_CENTER_Y = 6.1
+TIME2VEC_CENTER_X = 6.65
+OPERATION_BOX_HEIGHT = 0.72
+
+# ---- panel (c): input sequence
+SEQUENCE_LEFT = 0.6
+SEQUENCE_CELL_WIDTH = 0.56
+SEQUENCE_BOTTOM = 4.75
+SEQUENCE_HEIGHT = 0.36
+GLOBAL_FILL = "0.85"
+NUMBER_OF_GLOBAL_TOKENS = 2
+ENCODED_TOKEN_INDEX = (
+    NUMBER_OF_GLOBAL_TOKENS
+    + ENCODED_VISIT_INDEX * len(BAND_LETTERS)
+    + BAND_LETTERS.index(ENCODED_BAND_LETTER)
+)
+ENCODED_TOKEN_X = SEQUENCE_LEFT + (ENCODED_TOKEN_INDEX + 0.5) * SEQUENCE_CELL_WIDTH
+VISIT_LABEL_Y = 4.2
+
+# ---- panel (d): encoder, read right to left
+TRUNK_Y = 2.75
+ENCODER_LEFT = 5.3
+ENCODER_RIGHT = 11.7
+ENCODER_BOTTOM = 1.65
+ENCODER_TOP = 3.6
+RESIDUAL_Y = 1.88
+SEQUENCE_TO_ENCODER_X = 12.25
+LAYER_BOX_HEIGHT = 1.2
+NORM_BOX_WIDTH = 0.72
+SUBLAYER_BOX_WIDTH = 1.0
+# x centers, right to left
+FIRST_SPLIT_X = 11.35
+ATTENTION_NORM_X = 10.85
+ATTENTION_X = 9.75
+ATTENTION_SUM_X = 8.85
+SECOND_SPLIT_X = 8.55
+FEEDFORWARD_NORM_X = 8.05
+FEEDFORWARD_X = 7.05
+FEEDFORWARD_SUM_X = 6.1
+HEAD_CENTER_X = 4.6
+HEAD_WIDTH = 1.24
+HEAD_HEIGHT = 1.4
+OUTPUT_CENTER_X = 2.55
+OUTPUT_WIDTH = 1.9
+OUTPUT_HEIGHT = 0.52
+OUTPUT_CENTER_Y = {"KN": TRUNK_Y + 0.4, "non-KN": TRUNK_Y - 0.4}
+SUM_RADIUS = 0.19
 
 
 def load_example_kilonova():
@@ -200,15 +224,17 @@ def light_curve_panel_data(example):
     return curves, visits, bands
 
 
-def raw_tokens_first_visit(example):
-    """Per-band raw token values of visit 1, one row per band in FIELD_NAMES order."""
+def raw_tokens_at_visit(example, visit_index):
+    """Per-band raw token values of one visit, one row per band in FIELD_NAMES order."""
     constants = example["constants"]
     photometry = example["photometry"]
 
     # the six-band vocabulary of the model: a band the tier never observes (R062 in deep) is shown
     # as an 'n' token here, although the live deep windows simply carry no R062 row
     bands = list(ALL_ROMAN_BANDS)
-    visit_bands = bands_observed_at_visit(0, list(constants["bands"]), constants["anchor_band"])
+    days_since_first_visit = visit_index * BASE_CADENCE_DAYS
+    visit_day = FIRST_VISIT_DAYS_SINCE_MERGER + days_since_first_visit
+    visit_bands = bands_observed_at_visit(visit_index, list(constants["bands"]), constants["anchor_band"])
     band_index, observed, detected, mag_observed, mag_err, mag_limit = [], [], [], [], [], []
     for band in bands:
         band_index.append(BAND_TO_INDEX[band[0]])
@@ -220,7 +246,7 @@ def raw_tokens_first_visit(example):
             mag_err.append(np.nan)
             mag_limit.append(np.nan)
             continue
-        days_from_visit = (band_rows["days_since_merger"] - FIRST_VISIT_DAYS_SINCE_MERGER).abs()
+        days_from_visit = (band_rows["days_since_merger"] - visit_day).abs()
         nearest = band_rows.iloc[days_from_visit.argsort().iloc[0]]
         detected.append(
             bool(nearest["detected"] and np.isfinite(nearest["mag_observed"])) and band in visit_bands
@@ -231,7 +257,7 @@ def raw_tokens_first_visit(example):
     tokens, _ = _vectorize_tokens(
         object_code=np.zeros(len(bands), dtype=np.int64),
         band_index=np.array(band_index),
-        day=np.zeros(len(bands)),
+        day=np.full(len(bands), float(days_since_first_visit)),
         observed=np.array(observed),
         detected=np.array(detected),
         snr=None,
@@ -240,6 +266,7 @@ def raw_tokens_first_visit(example):
         mag_limit_5sigma=np.array(mag_limit, dtype=float),
     )
     rows = []
+    numeric_rows = []
     for position in range(len(bands)):
         has_magnitude = np.isfinite(tokens["mag"][position])
         has_sigma = np.isfinite(tokens["sigma_mag"][position])
@@ -255,7 +282,35 @@ def raw_tokens_first_visit(example):
                 "1" if has_sigma else "0",
             ]
         )
-    return rows
+        numeric_rows.append(
+            {
+                "day": float(tokens["day"][position]),
+                "magnitude": float(tokens["mag"][position]),
+                "sigma": float(tokens["sigma_mag"][position]),
+            }
+        )
+    return rows, numeric_rows
+
+
+def standardized_token(values, numeric):
+    """The token row as the embedding receives it: magnitude and sigma standardized with the
+    train statistics, missing values set to zero. Delta t enters Time2Vec unscaled."""
+    with open(NORMALIZATION_PATH) as handle:
+        normalization = json.load(handle)
+    standardized = list(values)
+    magnitude_column = FIELD_NAMES.index(r"$m$")
+    sigma_column = FIELD_NAMES.index(r"$\sigma$")
+    if np.isfinite(numeric["magnitude"]):
+        magnitude = (numeric["magnitude"] - normalization["MAG_MEAN"]) / normalization["MAG_STD"]
+        standardized[magnitude_column] = f"{magnitude:.2f}".replace("-", "\u2212")
+    else:
+        standardized[magnitude_column] = "0"
+    if np.isfinite(numeric["sigma"]):
+        sigma = (numeric["sigma"] - normalization["SIGMA_MAG_MEAN"]) / normalization["SIGMA_MAG_STD"]
+        standardized[sigma_column] = f"{sigma:.2f}".replace("-", "\u2212")
+    else:
+        standardized[sigma_column] = "0"
+    return standardized
 
 
 def true_light_curves(simulation_spectra, time_days, wavelength_rest_aa, bands, redshift):
@@ -339,90 +394,6 @@ def draw_input_panel(axes, curves, visits, bands):
     axes.set_ylabel("AB magnitude")
 
 
-def draw_grid(axes, origin_x, origin_y, number_of_rows, fill, zorder):
-    for row in range(number_of_rows):
-        for column, width in enumerate(COLUMN_WIDTHS):
-            axes.add_patch(
-                Rectangle(
-                    (origin_x + COLUMN_EDGES[column], origin_y + row * CELL),
-                    width,
-                    CELL,
-                    facecolor=fill,
-                    edgecolor="black",
-                    linewidth=0.9,
-                    zorder=zorder,
-                )
-            )
-    axes.add_patch(
-        Rectangle(
-            (origin_x, origin_y),
-            GRID_WIDTH,
-            number_of_rows * CELL,
-            fill=False,
-            edgecolor="black",
-            linewidth=1.8,
-            zorder=zorder + 0.1,
-        )
-    )
-
-
-def draw_tokens_panel(axes, front_values):
-    number_of_rows = len(BAND_LETTERS)
-    axes.set_aspect("equal")
-    axes.axis("off")
-
-    # back to front: visit 3 furthest, visit 1 in front
-    for depth, visit_number in enumerate(reversed(range(1, NUMBER_OF_VISITS + 1))):
-        shift = NUMBER_OF_VISITS - 1 - depth
-        origin_x = shift * CHANNEL_OFFSET[0]
-        origin_y = shift * CHANNEL_OFFSET[1]
-        fill = "white" if visit_number == 1 else "0.97"
-        draw_grid(axes, origin_x, origin_y, number_of_rows, fill, zorder=depth)
-        # visit label just outside the top-right corner of its own grid
-        axes.text(
-            origin_x + GRID_WIDTH + 0.12,
-            origin_y + number_of_rows * CELL + 0.08,
-            f"visit {visit_number}",
-            ha="left",
-            va="bottom",
-            fontsize=9.5,
-            zorder=10,
-        )
-
-    # raw values of visit 1 in the front grid; rows are drawn top-down (Z first), cell rows bottom-up
-    band_column = FIELD_NAMES.index("band")
-    for row_position, values in enumerate(front_values):
-        cell_row = number_of_rows - 1 - row_position
-        band_full_name = [band for band in BAND_COLORS if band[0] == values[band_column]][0]
-        for column, text in enumerate(values):
-            is_band = column == band_column
-            axes.text(
-                COLUMN_CENTERS[column],
-                (cell_row + 0.5) * CELL,
-                text,
-                ha="center",
-                va="center",
-                fontsize=10 if is_band else 8.5,
-                zorder=20,
-                color=BAND_COLORS[band_full_name] if is_band else "black",
-                path_effects=[patheffects.withStroke(linewidth=0.6, foreground="k")] if is_band else None,
-            )
-
-    for column, field in enumerate(FIELD_NAMES):
-        axes.text(
-            COLUMN_CENTERS[column], number_of_rows * CELL + 0.25, field, ha="center", va="bottom", fontsize=10
-        )
-
-    width = GRID_WIDTH + (NUMBER_OF_VISITS - 1) * CHANNEL_OFFSET[0]
-    axes.set_xlim(-0.2, width + 1.6)
-    axes.set_ylim((NUMBER_OF_VISITS - 1) * CHANNEL_OFFSET[1] - 0.3, number_of_rows * CELL + 1.3)
-    return {
-        "left": (0.0, number_of_rows * CELL / 2),
-        "right": (width, number_of_rows * CELL / 2),
-        "bottom": (width / 2, (NUMBER_OF_VISITS - 1) * CHANNEL_OFFSET[1]),
-    }
-
-
 def band_color(letter):
     return BAND_COLORS[[band for band in BAND_COLORS if band[0] == letter][0]]
 
@@ -431,528 +402,535 @@ def band_stroke(linewidth):
     return [patheffects.withStroke(linewidth=linewidth, foreground="k")]
 
 
-def draw_operation_box(axes, x_center, y_bottom, width, text):
+def draw_rounded_box(
+    axes,
+    center,
+    width,
+    height,
+    face_color,
+    edge_color,
+    text=None,
+    math_text=None,
+    rotation=0,
+    font_size=TEXT_SIZE,
+    rounding=0.08,
+    linewidth=1.4,
+    zorder=3,
+):
+    x_center, y_center = center
     axes.add_patch(
         FancyBboxPatch(
-            (x_center - width / 2, y_bottom),
+            (x_center - width / 2, y_center - height / 2),
             width,
-            OPERATION_BOX_HEIGHT,
-            boxstyle="round,pad=0.0,rounding_size=0.08",
-            facecolor="0.93",
-            edgecolor="black",
-            linewidth=1.0,
-            zorder=3,
+            height,
+            boxstyle=f"round,pad=0,rounding_size={rounding}",
+            facecolor=face_color,
+            edgecolor=edge_color,
+            linewidth=linewidth,
+            zorder=zorder,
         )
     )
-    axes.text(
-        x_center, y_bottom + OPERATION_BOX_HEIGHT / 2, text, ha="center", va="center", fontsize=9, zorder=4
-    )
-
-
-def draw_thin_arrow(axes, start, end):
-    axes.add_patch(FancyArrowPatch(start, end, shrinkA=0, shrinkB=0, zorder=2, **THIN_ARROW_STYLE))
-
-
-def draw_vector(axes, x_left, y_bottom):
-    x = x_left
-    for number, ellipsis in ((SHOWN_VECTOR_CELLS[0], True), (SHOWN_VECTOR_CELLS[1], False)):
-        for _ in range(number):
-            axes.add_patch(
-                Rectangle(
-                    (x, y_bottom),
-                    VECTOR_CELL,
-                    VECTOR_CELL,
-                    facecolor="white",
-                    edgecolor="black",
-                    linewidth=0.8,
-                    zorder=3,
-                )
-            )
-            x += VECTOR_CELL
-        if ellipsis:
-            axes.text(
-                x + 0.3 * VECTOR_CELL,
-                y_bottom + VECTOR_CELL / 2,
-                "…",
-                ha="center",
-                va="center",
-                fontsize=9,
-                zorder=4,
-            )
-            x += 0.6 * VECTOR_CELL
-    axes.add_patch(
-        Rectangle(
-            (x_left, y_bottom),
-            x - x_left,
-            VECTOR_CELL,
-            fill=False,
-            edgecolor="black",
-            linewidth=2.0,
-            zorder=5,
-        )
-    )
-    return x
-
-
-def draw_token_row(axes, y_raw, token_values):
-    """One row of the token tensor of panel (b) with its field names; returns its width."""
-    for index, (name, value) in enumerate(zip(FIELD_NAMES, token_values, strict=True)):
-        x = index * RAW_CELL_WIDTH
-        axes.add_patch(
-            Rectangle(
-                (x, y_raw),
-                RAW_CELL_WIDTH,
-                RAW_CELL_HEIGHT,
-                facecolor="white",
-                edgecolor="black",
-                linewidth=0.9,
-                zorder=3,
-            )
-        )
-        is_band = name == "band"
+    if math_text is not None:
         axes.text(
-            x + RAW_CELL_WIDTH / 2,
-            y_raw + RAW_CELL_HEIGHT / 2,
-            value,
+            x_center,
+            y_center - 0.13,
+            math_text,
             ha="center",
             va="center",
-            fontsize=10 if is_band else 9,
-            zorder=4,
-            color=band_color(value) if is_band else "black",
-            path_effects=band_stroke(0.6) if is_band else None,
+            fontsize=MATH_TEXT_SIZE,
+            zorder=zorder + 1,
         )
+        y_center += 0.15
+    if text is not None:
         axes.text(
-            x + RAW_CELL_WIDTH / 2,
-            y_raw + RAW_CELL_HEIGHT + 0.08,
-            name,
+            x_center,
+            y_center,
+            text,
             ha="center",
-            va="bottom",
-            fontsize=9.5,
-        )
-    raw_width = len(FIELD_NAMES) * RAW_CELL_WIDTH
-    axes.add_patch(
-        Rectangle(
-            (0.0, y_raw), raw_width, RAW_CELL_HEIGHT, fill=False, edgecolor="black", linewidth=1.6, zorder=4
-        )
-    )
-    return raw_width
-
-
-def draw_token_encoding(axes, token_values):
-    """One raw token row -> Time2Vec and embedding + linear -> the token encoding vector."""
-    # ---- the raw token row
-    y_raw = 2.9
-    raw_width = draw_token_row(axes, y_raw, token_values)
-
-    # ---- two operations: delta t -> Time2Vec ; the other six fields -> embedding + linear
-    y_box = 1.75
-    x_time = RAW_CELL_WIDTH / 2
-    x_content = (RAW_CELL_WIDTH + raw_width) / 2
-    y_bracket = y_raw - 0.12
-    axes.plot(
-        [RAW_CELL_WIDTH + 0.06, RAW_CELL_WIDTH + 0.06, raw_width, raw_width],
-        [y_raw - 0.04, y_bracket, y_bracket, y_raw - 0.04],
-        color="0.25",
-        linewidth=0.8,
-    )
-    draw_thin_arrow(axes, (x_time, y_raw - 0.04), (x_time, y_box + OPERATION_BOX_HEIGHT))
-    draw_thin_arrow(axes, (x_content, y_bracket), (x_content, y_box + OPERATION_BOX_HEIGHT))
-    draw_operation_box(axes, x_time, y_box, 1.15, "Time2Vec")
-    draw_operation_box(axes, x_content, y_box, 2.6, "embedding + linear")
-
-    # ---- sum -> token encoding
-    y_sum = 1.05
-    axes.text(x_content, y_sum, r"$\oplus$", ha="center", va="center", fontsize=15, zorder=4)
-    draw_thin_arrow(axes, (x_content, y_box), (x_content, y_sum + 0.16))
-    axes.plot([x_time, x_time], [y_box, y_sum], color="black", linewidth=1.0, zorder=2)
-    draw_thin_arrow(axes, (x_time, y_sum), (x_content - 0.16, y_sum))
-
-    y_vector = 0.2
-    vector_width = (SHOWN_VECTOR_CELLS[0] + SHOWN_VECTOR_CELLS[1] + 0.6) * VECTOR_CELL
-    x_vector = x_content - vector_width / 2
-    draw_thin_arrow(axes, (x_content, y_sum - 0.16), (x_content, y_vector + VECTOR_CELL))
-    x_vector_right = draw_vector(axes, x_vector, y_vector)
-    axes.text(
-        x_content,
-        y_vector - 0.1,
-        f"token encoding  $\\mathbb{{R}}^{{{D_MODEL}}}$",
-        ha="center",
-        va="top",
-        fontsize=9,
-    )
-    return {
-        "raw_width": raw_width,
-        "y_raw": y_raw,
-        "x_content": x_content,
-        "x_vector_right": x_vector_right,
-        "y_vector": y_vector,
-    }
-
-
-def draw_token_encoding_panel(axes, token_values):
-    axes.set_aspect("equal")
-    axes.axis("off")
-    geometry = draw_token_encoding(axes, token_values)
-    y_bottom = geometry["y_vector"] - 0.5
-    axes.set_xlim(-0.3, geometry["raw_width"] + 0.1)
-    axes.set_ylim(y_bottom, geometry["y_raw"] + RAW_CELL_HEIGHT + FIELD_NAMES_HEIGHT + 0.05)
-    return {
-        "token_row_top": (
-            geometry["raw_width"] / 2,
-            geometry["y_raw"] + RAW_CELL_HEIGHT + FIELD_NAMES_HEIGHT,
-        ),
-        "top_left": (0.0, geometry["y_raw"] + RAW_CELL_HEIGHT + FIELD_NAMES_HEIGHT),
-        "bottom": (geometry["x_content"], y_bottom),
-    }
-
-
-def draw_input_sequence(axes, x_left=0.0, y_center=0.0, bar_width=SEQUENCE_BAR_WIDTH):
-    """The input sequence as one upright bar per token, read left to right."""
-    names = ["[CLS]", "$z$"] + [letter for _ in range(NUMBER_OF_VISITS) for letter in BAND_LETTERS]
-    y_bottom = y_center - SEQUENCE_BAR_HEIGHT / 2
-    y_top = y_center + SEQUENCE_BAR_HEIGHT / 2
-    example_top = None
-    for index, name in enumerate(names):
-        x = x_left + index * bar_width
-        is_band = name in BAND_LETTERS
-        axes.add_patch(
-            Rectangle(
-                (x, y_bottom),
-                bar_width,
-                SEQUENCE_BAR_HEIGHT,
-                facecolor="white" if is_band else GLOBAL_FILL,
-                edgecolor="black",
-                linewidth=0.6,
-                zorder=3,
-            )
-        )
-        axes.text(
-            x + bar_width / 2,
-            y_bottom - 0.08,
-            name,
-            ha="center",
-            va="top",
-            fontsize=8,
-            rotation=90 if name == "[CLS]" else 0,
-            color=band_color(name) if is_band else "black",
-            path_effects=band_stroke(0.5) if is_band else None,
-        )
-        if index == 2 + BAND_LETTERS.index(ENCODED_BAND_LETTER):
-            example_top = (x + bar_width / 2, y_top)
-            axes.add_patch(
-                Rectangle(
-                    (x, y_bottom),
-                    bar_width,
-                    SEQUENCE_BAR_HEIGHT,
-                    fill=False,
-                    edgecolor="black",
-                    linewidth=2.0,
-                    zorder=5,
-                )
-            )
-    total_width = len(names) * bar_width
-    axes.add_patch(
-        Rectangle(
-            (x_left, y_bottom),
-            total_width,
-            SEQUENCE_BAR_HEIGHT,
-            fill=False,
-            edgecolor="black",
-            linewidth=1.4,
-            zorder=4,
-        )
-    )
-    y_brace = y_bottom - 0.5
-    for visit_index in range(NUMBER_OF_VISITS):
-        x_visit_left = x_left + (2 + visit_index * len(BAND_LETTERS)) * bar_width
-        x_visit_right = x_visit_left + len(BAND_LETTERS) * bar_width
-        axes.plot([x_visit_left, x_visit_left], [y_bottom, y_top], color="black", linewidth=1.4, zorder=4)
-        axes.plot(
-            [x_visit_left + 0.04, x_visit_left + 0.04, x_visit_right - 0.04, x_visit_right - 0.04],
-            [y_brace + 0.08, y_brace, y_brace, y_brace + 0.08],
-            color="0.25",
-            linewidth=0.8,
-        )
-        axes.text(
-            (x_visit_left + x_visit_right) / 2,
-            y_brace - 0.08,
-            f"visit {visit_index + 1}",
-            ha="center",
-            va="top",
-            fontsize=8.5,
-        )
-    axes.text(x_left + total_width / 2, y_top + 0.1, "input sequence", ha="center", va="bottom", fontsize=9.5)
-    return {
-        "example_top": example_top,
-        "left": (x_left, y_center),
-        "right": (x_left + total_width, y_center),
-        "top_left": (x_left, y_top),
-        "bottom": y_brace - 0.45,
-    }
-
-
-def draw_encoder_panel(axes):
-    y_panel_bottom = 5.55
-    y_panel_top = 11.30
-
-    axes.add_patch(
-        FancyBboxPatch(
-            (COLUMN_X - PANEL_HALF_WIDTH, y_panel_bottom),
-            2 * PANEL_HALF_WIDTH,
-            y_panel_top - y_panel_bottom,
-            boxstyle="round,pad=0,rounding_size=0.22",
-            facecolor=PANEL_FILL,
-            edgecolor=PANEL_EDGE,
-            linewidth=1.6,
-            zorder=1,
-        )
-    )
-    axes.text(
-        COLUMN_X - PANEL_HALF_WIDTH - 0.35,
-        (y_panel_bottom + y_panel_top) / 2,
-        f"${NUM_LAYERS}\\times$",
-        ha="right",
-        va="center",
-        fontsize=15,
-    )
-
-    y_attention_norm = 6.15
-    y_attention = 7.30
-    y_attention_sum = 8.25
-    y_feedforward_norm = 9.10
-    y_feedforward = 10.15
-    y_feedforward_sum = 10.95
-
-    axes.plot(
-        [COLUMN_X, COLUMN_X],
-        [y_panel_bottom + 0.15, y_attention_norm - BOX_HEIGHT / 2],
-        color=LINE_COLOR,
-        linewidth=1.5,
-        zorder=2,
-    )
-    draw_box(axes, y_attention_norm, ["Layer Norm"], YELLOW_FILL, YELLOW_EDGE)
-
-    draw_arrow(axes, y_attention_norm + BOX_HEIGHT / 2, y_attention - 0.5)
-    draw_box(
-        axes,
-        y_attention,
-        ["Multi-Head Attention", f"{NUM_HEADS} heads"],
-        ORANGE_FILL,
-        ORANGE_EDGE,
-        height=1.0,
-        font_size=11,
-    )
-    for x_offset in (-0.85, 0.0, 0.85):
-        draw_polyline_arrow(
-            axes,
-            [
-                (COLUMN_X, y_attention_norm + BOX_HEIGHT / 2 + 0.12),
-                (COLUMN_X + x_offset, y_attention_norm + BOX_HEIGHT / 2 + 0.12),
-                (COLUMN_X + x_offset, y_attention - 0.5),
-            ],
+            va="center",
+            rotation=rotation,
+            fontsize=font_size,
+            linespacing=1.35,
+            zorder=zorder + 1,
         )
 
-    draw_arrow(axes, y_attention + 0.5, y_attention_sum - 0.19)
-    draw_sum_symbol(axes, COLUMN_X, y_attention_sum)
-    draw_residual(axes, y_panel_bottom + 0.15, y_attention_sum)
 
-    draw_arrow(axes, y_attention_sum + 0.19, y_feedforward_norm - BOX_HEIGHT / 2)
-    draw_box(axes, y_feedforward_norm, ["Layer Norm"], YELLOW_FILL, YELLOW_EDGE)
-
-    draw_arrow(axes, y_feedforward_norm + BOX_HEIGHT / 2, y_feedforward - 0.5)
-    draw_box(
-        axes,
-        y_feedforward,
-        ["Feed Forward", f"$d_{{ff}} = {D_FEEDFORWARD}$"],
-        BLUE_FILL,
-        BLUE_EDGE,
-        height=1.0,
-        font_size=11,
-    )
-
-    draw_arrow(axes, y_feedforward + 0.5, y_feedforward_sum - 0.19)
-    draw_sum_symbol(axes, COLUMN_X, y_feedforward_sum)
-    draw_residual(axes, y_attention_sum + 0.35, y_feedforward_sum)
-
-    draw_arrow(axes, y_feedforward_sum + 0.19, y_panel_top)
-
-    y_classifier = 12.10
-    draw_arrow(axes, y_panel_top, y_classifier - BOX_HEIGHT / 2)
-    draw_box(axes, y_classifier, ["Classifier"], GREEN_FILL, GREEN_EDGE)
-
-    axes.set_xlim(-3.25, 2.45)
-    axes.set_ylim(y_panel_bottom - 0.2, y_classifier + BOX_HEIGHT / 2 + 0.2)
-    axes.set_aspect("equal")
-    axes.axis("off")
-    return {"input": (COLUMN_X, y_panel_bottom)}
-
-
-def scale_text(axes, factor, only=None, excluding=()):
-    for text in axes.texts:
-        content = text.get_text()
-        if content in excluding:
-            continue
-        if only is not None and content not in only:
-            continue
-        text.set_fontsize(text.get_fontsize() * factor)
-
-
-def add_axes_in_inches(figure, rectangle):
-    left, bottom, width, height = rectangle
-    return figure.add_axes(
-        [left / FIGURE_WIDTH, bottom / FIGURE_HEIGHT, width / FIGURE_WIDTH, height / FIGURE_HEIGHT]
-    )
-
-
-def inches_point(figure, axes, data_point):
-    x_fraction, y_fraction = figure.transFigure.inverted().transform(axes.transData.transform(data_point))
-    return x_fraction * FIGURE_WIDTH, y_fraction * FIGURE_HEIGHT
-
-
-def draw_connector(figure, points_in_inches):
-    """A polyline through the points that ends in an arrow head."""
-    points = [(x / FIGURE_WIDTH, y / FIGURE_HEIGHT) for x, y in points_in_inches]
+def draw_connector(axes, points):
+    """A thick grey polyline between panels that ends in an arrow head."""
     if len(points) > 2:
-        x_values = [x for x, _ in points[:-1]]
-        y_values = [y for _, y in points[:-1]]
-        figure.add_artist(
-            Line2D(
-                x_values,
-                y_values,
-                transform=figure.transFigure,
-                color=CONNECTOR_COLOR,
-                linewidth=CONNECTOR_WIDTH,
-                solid_capstyle="projecting",
-            )
+        axes.plot(
+            [x for x, _ in points[:-1]],
+            [y for _, y in points[:-1]],
+            color=CONNECTOR_COLOR,
+            linewidth=CONNECTOR_WIDTH,
+            solid_capstyle="projecting",
+            zorder=2,
         )
-    figure.add_artist(
+    axes.add_patch(
         FancyArrowPatch(
             points[-2],
             points[-1],
-            transform=figure.transFigure,
             arrowstyle="-|>",
             mutation_scale=18,
             shrinkA=0,
             shrinkB=0,
             color=CONNECTOR_COLOR,
             linewidth=CONNECTOR_WIDTH,
+            zorder=2,
         )
     )
 
 
-def add_panel_label(figure, x_inches, y_inches, label):
-    figure.text(
-        x_inches / FIGURE_WIDTH,
-        y_inches / FIGURE_HEIGHT,
-        label,
-        ha="left",
-        va="bottom",
-        fontsize=PANEL_LABEL_SIZE,
-        fontweight="bold",
+def draw_observation_embedding(axes, x_center, token_values):
+    """TokenEmbedding of training/model.py for one token: band and type embeddings, concatenated
+    with the four numbers, then one linear layer and a layer norm."""
+    draw_rounded_box(
+        axes,
+        (x_center, (EMBEDDING_BOTTOM + EMBEDDING_TOP) / 2),
+        EMBEDDING_WIDTH,
+        EMBEDDING_TOP - EMBEDDING_BOTTOM,
+        "0.95",
+        "black",
+        rounding=0.15,
+        zorder=1,
+    )
+    band_letter = token_values[0]
+    numbers = token_values[2:]
+    groups = [
+        {
+            "title": "filter\nembedding",
+            "symbol": f"$\\mathbf{{e}}_b \\in \\mathbb{{R}}^{{{BAND_EMBEDDING_DIMENSION}}}$",
+            "cells": [""] * BAND_EMBEDDING_DIMENSION,
+            "cell_width": EMBEDDING_CELL_WIDTH,
+            "color": band_color(band_letter),
+        },
+        {
+            "title": "observation type\nembedding",
+            "symbol": f"$\\mathbf{{e}}_q \\in \\mathbb{{R}}^{{{TYPE_EMBEDDING_DIMENSION}}}$",
+            "cells": [""] * TYPE_EMBEDDING_DIMENSION,
+            "cell_width": EMBEDDING_CELL_WIDTH,
+            "color": TYPE_EMBEDDING_FILL,
+        },
+        {
+            "title": "mag, error,\nmasks",
+            "symbol": r"$m,\ \sigma,\ \mu^{(m)},\ \mu^{(\sigma)}$",
+            "cells": numbers,
+            "cell_width": NUMBER_CELL_WIDTH,
+            "color": "white",
+        },
+    ]
+    total_width = VECTOR_GROUP_GAP * (len(groups) - 1)
+    for group in groups:
+        total_width += len(group["cells"]) * group["cell_width"]
+
+    x_left = x_center - total_width / 2
+    group_centers = []
+    for group in groups:
+        group_width = len(group["cells"]) * group["cell_width"]
+        x_group_center = x_left + group_width / 2
+        group_centers.append(x_group_center)
+        for cell_index, value in enumerate(group["cells"]):
+            x_cell = x_left + cell_index * group["cell_width"]
+            axes.add_patch(
+                Rectangle(
+                    (x_cell, VECTOR_BOTTOM),
+                    group["cell_width"],
+                    VECTOR_HEIGHT,
+                    facecolor=group["color"],
+                    edgecolor="black",
+                    linewidth=0.9,
+                    zorder=3,
+                )
+            )
+            axes.text(
+                x_cell + group["cell_width"] / 2,
+                VECTOR_BOTTOM + VECTOR_HEIGHT / 2,
+                value,
+                ha="center",
+                va="center",
+                fontsize=TEXT_SIZE + 0.5,
+                zorder=4,
+            )
+        axes.text(
+            x_group_center,
+            EMBEDDING_TOP - 0.38,
+            group["title"],
+            ha="center",
+            va="center",
+            fontsize=TEXT_SIZE + 0.5,
+            zorder=3,
+        )
+        axes.text(
+            x_group_center,
+            EMBEDDING_TOP - 0.92,
+            group["symbol"],
+            ha="center",
+            va="center",
+            fontsize=MATH_TEXT_SIZE,
+            zorder=3,
+        )
+        axes.plot(
+            [x_group_center, x_group_center],
+            [VECTOR_BOTTOM, CONCATENATION_Y],
+            color=LINE_COLOR,
+            linewidth=1.5,
+            zorder=2,
+        )
+        x_left += group_width + VECTOR_GROUP_GAP
+
+    axes.plot(
+        [group_centers[0], group_centers[-1]],
+        [CONCATENATION_Y, CONCATENATION_Y],
+        color=LINE_COLOR,
+        linewidth=1.5,
+        zorder=2,
+    )
+    draw_polyline_arrow(
+        axes, [(ENCODED_TOKEN_X, CONCATENATION_Y), (ENCODED_TOKEN_X, LINEAR_CENTER_Y + LINEAR_HEIGHT / 2)]
+    )
+    draw_rounded_box(
+        axes,
+        (ENCODED_TOKEN_X, LINEAR_CENTER_Y),
+        LINEAR_WIDTH,
+        LINEAR_HEIGHT,
+        "white",
+        "black",
+        text="Linear + LayerNorm",
+    )
+    axes.plot(
+        [ENCODED_TOKEN_X, ENCODED_TOKEN_X],
+        [LINEAR_CENTER_Y - LINEAR_HEIGHT / 2, EMBEDDING_BOTTOM],
+        color=LINE_COLOR,
+        linewidth=1.5,
+        zorder=2,
+    )
+    x_name_center = (x_center - EMBEDDING_WIDTH / 2 + ENCODED_TOKEN_X - LINEAR_WIDTH / 2) / 2
+    axes.text(
+        x_name_center,
+        LINEAR_CENTER_Y + 0.15,
+        "Observation Embedding",
+        ha="center",
+        va="center",
+        fontsize=TEXT_SIZE,
+        zorder=3,
+    )
+    axes.text(
+        x_name_center,
+        LINEAR_CENTER_Y - 0.17,
+        r"$\phi_{\rm obs}(\mathbf{x}_{i,v,b})$",
+        ha="center",
+        va="center",
+        fontsize=MATH_TEXT_SIZE,
+        zorder=3,
     )
 
 
-def shift_axes(figure, axes, shift_inches):
-    bounds = axes.get_position()
-    axes.set_position([bounds.x0 + shift_inches / FIGURE_WIDTH, bounds.y0, bounds.width, bounds.height])
-    figure.canvas.draw()
+def draw_token_panel(axes, token_values):
+    """The observation embedding of one token plus its Time2Vec encoding."""
+    draw_observation_embedding(axes, TOKEN_CENTER_X, token_values)
+    draw_sum_symbol(axes, ENCODED_TOKEN_X, SUM_CENTER_Y, radius=SUM_RADIUS)
+    draw_polyline_arrow(
+        axes,
+        [(ENCODED_TOKEN_X, EMBEDDING_BOTTOM), (ENCODED_TOKEN_X, SUM_CENTER_Y + SUM_RADIUS)],
+    )
+    time2vec_width = 1.7
+    draw_rounded_box(
+        axes,
+        (TIME2VEC_CENTER_X, SUM_CENTER_Y),
+        time2vec_width,
+        OPERATION_BOX_HEIGHT,
+        "0.93",
+        "black",
+        text="Time2Vec",
+        math_text=r"$T(\Delta t)$",
+    )
+    draw_polyline_arrow(
+        axes,
+        [
+            (TIME2VEC_CENTER_X + time2vec_width / 2, SUM_CENTER_Y),
+            (ENCODED_TOKEN_X - SUM_RADIUS, SUM_CENTER_Y),
+        ],
+    )
+    return {
+        "left": (TOKEN_CENTER_X - EMBEDDING_WIDTH / 2, (EMBEDDING_BOTTOM + EMBEDDING_TOP) / 2),
+        "sum_bottom": (ENCODED_TOKEN_X, SUM_CENTER_Y - SUM_RADIUS),
+    }
+
+
+def draw_input_sequence(axes):
+    """[CLS], z and the tokens of the three visits, one colour per visit."""
+    names = ["[CLS]", "$z$"] + [letter for _ in range(NUMBER_OF_VISITS) for letter in BAND_LETTERS]
+    y_top = SEQUENCE_BOTTOM + SEQUENCE_HEIGHT
+    for index, name in enumerate(names):
+        x = SEQUENCE_LEFT + index * SEQUENCE_CELL_WIDTH
+        is_band = index >= 2
+        if is_band:
+            # the label names a token of that band, not the band itself
+            label = f"$h_{{\\mathrm{{{name}}}}}$"
+            visit_index = (index - 2) // len(BAND_LETTERS)
+            face_color = VISIT_COLORS[visit_index][0]
+        else:
+            label = name
+            face_color = GLOBAL_FILL
+        axes.add_patch(
+            Rectangle(
+                (x, SEQUENCE_BOTTOM),
+                SEQUENCE_CELL_WIDTH,
+                SEQUENCE_HEIGHT,
+                facecolor=face_color,
+                edgecolor="black",
+                linewidth=0.6,
+                zorder=3,
+            )
+        )
+        axes.text(
+            x + SEQUENCE_CELL_WIDTH / 2,
+            SEQUENCE_BOTTOM - 0.08,
+            label,
+            ha="center",
+            va="top",
+            fontsize={"[CLS]": TEXT_SIZE, "$z$": MATH_TEXT_SIZE + 1}.get(name, MATH_TEXT_SIZE),
+            rotation=90 if name == "[CLS]" else 0,
+            color=band_color(name) if is_band else "black",
+            path_effects=band_stroke(0.5) if is_band else None,
+        )
+    sequence_right = SEQUENCE_LEFT + len(names) * SEQUENCE_CELL_WIDTH
+    axes.add_patch(
+        Rectangle(
+            (SEQUENCE_LEFT, SEQUENCE_BOTTOM),
+            sequence_right - SEQUENCE_LEFT,
+            SEQUENCE_HEIGHT,
+            fill=False,
+            edgecolor="black",
+            linewidth=1.4,
+            zorder=4,
+        )
+    )
+    for visit_index in range(NUMBER_OF_VISITS):
+        x_visit_left = SEQUENCE_LEFT + (2 + visit_index * len(BAND_LETTERS)) * SEQUENCE_CELL_WIDTH
+        axes.plot(
+            [x_visit_left, x_visit_left], [SEQUENCE_BOTTOM, y_top], color="black", linewidth=1.4, zorder=4
+        )
+        axes.text(
+            x_visit_left + len(BAND_LETTERS) * SEQUENCE_CELL_WIDTH / 2,
+            VISIT_LABEL_Y,
+            f"visit {visit_index + 1}",
+            ha="center",
+            va="center",
+            fontsize=TEXT_SIZE + 1.5,
+            fontweight="bold",
+            color=VISIT_COLORS[visit_index][1],
+        )
+    axes.text(
+        sequence_right,
+        y_top + 0.12,
+        f"$H^{{(0)}} \\in \\mathbb{{R}}^{{{len(names)} \\times {D_MODEL}}}$",
+        ha="right",
+        va="bottom",
+        fontsize=MATH_TEXT_SIZE,
+    )
+    return {
+        "top": y_top,
+        "right": (sequence_right, SEQUENCE_BOTTOM + SEQUENCE_HEIGHT / 2),
+    }
+
+
+def draw_trunk_arrow(axes, x_from, x_to):
+    draw_polyline_arrow(axes, [(x_from, TRUNK_Y), (x_to, TRUNK_Y)])
+
+
+def draw_residual_below(axes, x_split, x_sum):
+    draw_polyline_arrow(
+        axes,
+        [(x_split, TRUNK_Y), (x_split, RESIDUAL_Y), (x_sum, RESIDUAL_Y), (x_sum, TRUNK_Y - SUM_RADIUS)],
+    )
+
+
+def draw_encoder_panel(axes):
+    """Pre-norm encoder block read right to left, then the classification head and its outputs."""
+    draw_rounded_box(
+        axes,
+        ((ENCODER_LEFT + ENCODER_RIGHT) / 2, (ENCODER_BOTTOM + ENCODER_TOP) / 2),
+        ENCODER_RIGHT - ENCODER_LEFT,
+        ENCODER_TOP - ENCODER_BOTTOM,
+        PANEL_FILL,
+        PANEL_EDGE,
+        rounding=0.22,
+        linewidth=1.6,
+        zorder=1,
+    )
+    axes.text(
+        (ENCODER_LEFT + ENCODER_RIGHT) / 2,
+        ENCODER_BOTTOM - 0.15,
+        f"${NUM_LAYERS}\\times$",
+        ha="center",
+        va="top",
+        fontsize=MATH_TEXT_SIZE + 3,
+    )
+
+    # ---- attention sub-layer
+    axes.plot([ENCODER_RIGHT, FIRST_SPLIT_X], [TRUNK_Y, TRUNK_Y], color=LINE_COLOR, linewidth=1.5, zorder=2)
+    draw_trunk_arrow(axes, FIRST_SPLIT_X, ATTENTION_NORM_X + NORM_BOX_WIDTH / 2)
+    draw_rounded_box(
+        axes,
+        (ATTENTION_NORM_X, TRUNK_Y),
+        NORM_BOX_WIDTH,
+        LAYER_BOX_HEIGHT,
+        YELLOW_FILL,
+        YELLOW_EDGE,
+        text="Layer\nNorm",
+    )
+    draw_rounded_box(
+        axes,
+        (ATTENTION_X, TRUNK_Y),
+        SUBLAYER_BOX_WIDTH,
+        LAYER_BOX_HEIGHT,
+        ORANGE_FILL,
+        ORANGE_EDGE,
+        text=f"MHA\n{NUM_HEADS} heads",
+    )
+    x_norm_left = ATTENTION_NORM_X - NORM_BOX_WIDTH / 2
+    x_attention_right = ATTENTION_X + SUBLAYER_BOX_WIDTH / 2
+    x_fork = (x_norm_left + x_attention_right) / 2
+    for y_offset in (-0.38, 0.0, 0.38):
+        draw_polyline_arrow(
+            axes,
+            [
+                (x_norm_left, TRUNK_Y),
+                (x_fork, TRUNK_Y),
+                (x_fork, TRUNK_Y + y_offset),
+                (x_attention_right, TRUNK_Y + y_offset),
+            ],
+        )
+    draw_trunk_arrow(axes, ATTENTION_X - SUBLAYER_BOX_WIDTH / 2, ATTENTION_SUM_X + SUM_RADIUS)
+    draw_sum_symbol(axes, ATTENTION_SUM_X, TRUNK_Y, radius=SUM_RADIUS)
+    draw_residual_below(axes, FIRST_SPLIT_X, ATTENTION_SUM_X)
+
+    # ---- feed-forward sub-layer
+    axes.plot(
+        [ATTENTION_SUM_X - SUM_RADIUS, SECOND_SPLIT_X],
+        [TRUNK_Y, TRUNK_Y],
+        color=LINE_COLOR,
+        linewidth=1.5,
+        zorder=2,
+    )
+    draw_trunk_arrow(axes, SECOND_SPLIT_X, FEEDFORWARD_NORM_X + NORM_BOX_WIDTH / 2)
+    draw_rounded_box(
+        axes,
+        (FEEDFORWARD_NORM_X, TRUNK_Y),
+        NORM_BOX_WIDTH,
+        LAYER_BOX_HEIGHT,
+        YELLOW_FILL,
+        YELLOW_EDGE,
+        text="Layer\nNorm",
+    )
+    draw_trunk_arrow(axes, FEEDFORWARD_NORM_X - NORM_BOX_WIDTH / 2, FEEDFORWARD_X + SUBLAYER_BOX_WIDTH / 2)
+    draw_rounded_box(
+        axes,
+        (FEEDFORWARD_X, TRUNK_Y),
+        SUBLAYER_BOX_WIDTH,
+        LAYER_BOX_HEIGHT,
+        BLUE_FILL,
+        BLUE_EDGE,
+        text=f"Feed\nForward\n$d_{{ff}} = {D_FEEDFORWARD}$",
+    )
+    draw_trunk_arrow(axes, FEEDFORWARD_X - SUBLAYER_BOX_WIDTH / 2, FEEDFORWARD_SUM_X + SUM_RADIUS)
+    draw_sum_symbol(axes, FEEDFORWARD_SUM_X, TRUNK_Y, radius=SUM_RADIUS)
+    draw_residual_below(axes, SECOND_SPLIT_X, FEEDFORWARD_SUM_X)
+
+    # ---- classification head on the [CLS] output, and the two classes
+    draw_trunk_arrow(axes, FEEDFORWARD_SUM_X - SUM_RADIUS, HEAD_CENTER_X + HEAD_WIDTH / 2)
+    draw_rounded_box(
+        axes,
+        (HEAD_CENTER_X, TRUNK_Y),
+        HEAD_WIDTH,
+        HEAD_HEIGHT,
+        GREEN_FILL,
+        GREEN_EDGE,
+        text="Classification\nhead",
+    )
+    for label, y_center in OUTPUT_CENTER_Y.items():
+        draw_rounded_box(
+            axes,
+            (OUTPUT_CENTER_X, y_center),
+            OUTPUT_WIDTH,
+            OUTPUT_HEIGHT,
+            "white",
+            "0.35",
+            text=label,
+        )
+        draw_polyline_arrow(
+            axes, [(HEAD_CENTER_X - HEAD_WIDTH / 2, y_center), (OUTPUT_CENTER_X + OUTPUT_WIDTH / 2, y_center)]
+        )
+    return {"top_left": (ENCODER_LEFT, ENCODER_TOP)}
+
+
+def add_panel_label(axes, x, y, label):
+    axes.text(x, y, label, ha="left", va="bottom", fontsize=PANEL_LABEL_SIZE, fontweight="bold")
 
 
 def main():
     example = load_example_kilonova()
     curves, visits, bands = light_curve_panel_data(example)
-    front_values = raw_tokens_first_visit(example)
+    visit_values, visit_numeric = raw_tokens_at_visit(example, ENCODED_VISIT_INDEX)
+    position = BAND_LETTERS.index(ENCODED_BAND_LETTER)
+    # Delta t is not part of the embedding input: it enters Time2Vec
+    token_values = standardized_token(visit_values[position], visit_numeric[position])[1:]
 
     plt.rcParams["font.family"] = "serif"
+    plt.rcParams["mathtext.fontset"] = "cm"
     figure = plt.figure(figsize=(FIGURE_WIDTH, FIGURE_HEIGHT))
-    axes_input = add_axes_in_inches(figure, INPUT_RECTANGLE)
-    axes_tokens = add_axes_in_inches(figure, TOKENS_RECTANGLE)
-    axes_token_encoding = add_axes_in_inches(figure, TOKEN_ENCODING_RECTANGLE)
-    axes_sequence = add_axes_in_inches(figure, SEQUENCE_RECTANGLE)
-    axes_encoder = add_axes_in_inches(figure, ENCODER_RECTANGLE)
+    axes = figure.add_axes([0, 0, 1, 1])
+    axes.set_xlim(0, FIGURE_WIDTH)
+    axes.set_ylim(FIGURE_BOTTOM, FIGURE_TOP)
+    axes.set_aspect("equal")
+    axes.axis("off")
 
+    left, bottom, width, height = INPUT_RECTANGLE
+    axes_input = figure.add_axes(
+        [
+            left / FIGURE_WIDTH,
+            (bottom - FIGURE_BOTTOM) / FIGURE_HEIGHT,
+            width / FIGURE_WIDTH,
+            height / FIGURE_HEIGHT,
+        ]
+    )
     draw_input_panel(axes_input, curves, visits, bands)
     axes_input.tick_params(labelsize=INPUT_TICK_LABEL_SIZE)
     axes_input.xaxis.label.set_size(INPUT_AXIS_LABEL_SIZE)
     axes_input.yaxis.label.set_size(INPUT_AXIS_LABEL_SIZE)
-    scale_text(axes_input, INPUT_BAND_LABEL_SCALE)
-    tokens_anchors = draw_tokens_panel(axes_tokens, front_values)
-    visit_labels = [f"visit {visit_number}" for visit_number in (1, 2, 3)]
-    scale_text(axes_tokens, TOKENS_TEXT_SCALE, excluding=FIELD_NAMES + visit_labels)
-    scale_text(axes_tokens, TOKENS_VISIT_LABEL_SCALE, only=visit_labels)
-    scale_text(axes_tokens, TOKENS_FIELD_NAME_SCALE, only=FIELD_NAMES)
-    token_encoding_anchors = draw_token_encoding_panel(
-        axes_token_encoding, front_values[BAND_LETTERS.index(ENCODED_BAND_LETTER)]
-    )
-    scale_text(axes_token_encoding, TOKEN_ENCODING_TEXT_SCALE, excluding=FIELD_NAMES)
-    scale_text(axes_token_encoding, TOKEN_ENCODING_FIELD_NAME_SCALE, only=FIELD_NAMES)
-    encoder_anchors = draw_encoder_panel(axes_encoder)
-    scale_text(axes_encoder, ENCODER_TEXT_SCALE)
+    for text in axes_input.texts:
+        text.set_fontsize(text.get_fontsize() * INPUT_BAND_LABEL_SCALE)
 
-    sequence_anchors = draw_input_sequence(axes_sequence)
-    scale_text(axes_sequence, SEQUENCE_TEXT_SCALE)
-    axes_sequence.set_xlim(sequence_anchors["left"][0] - 0.3, sequence_anchors["right"][0] + 0.3)
-    axes_sequence.set_ylim(sequence_anchors["bottom"], sequence_anchors["top_left"][1] + 0.5)
-    axes_sequence.set_aspect("equal")
-    axes_sequence.axis("off")
+    tokens_anchors = draw_token_panel(axes, token_values)
+    sequence_anchors = draw_input_sequence(axes)
+    encoder_anchors = draw_encoder_panel(axes)
 
-    # equal-aspect panels shrink inside their rectangle, so their final position is only known after a draw
-    figure.canvas.draw()
+    # (a) -> (b)
+    input_right = left + width + 0.9
+    tokens_left_x, tokens_middle_y = tokens_anchors["left"]
+    draw_connector(axes, [(input_right, tokens_middle_y), (tokens_left_x - 0.08, tokens_middle_y)])
 
-    # the token tensor sits on the vertical line of the token row of panel (c)
-    token_row_x, token_row_y = inches_point(
-        figure, axes_token_encoding, token_encoding_anchors["token_row_top"]
-    )
-    tokens_bottom_x, _ = inches_point(figure, axes_tokens, tokens_anchors["bottom"])
-    shift_axes(figure, axes_tokens, token_row_x - tokens_bottom_x)
+    # (b) -> (c)
+    sum_x, sum_y = tokens_anchors["sum_bottom"]
+    draw_connector(axes, [(sum_x, sum_y), (sum_x, sequence_anchors["top"] + 0.03)])
 
-    # (a) -> (b): light curve to the token tensor
-    tokens_left_x, tokens_middle_y = inches_point(figure, axes_tokens, tokens_anchors["left"])
-    input_right_x = INPUT_RECTANGLE[0] + INPUT_RECTANGLE[2] + BAND_LABEL_CLEARANCE
+    # (c) -> (d): the sequence enters the encoder from the right
+    sequence_right_x, sequence_middle_y = sequence_anchors["right"]
     draw_connector(
-        figure, [(input_right_x, tokens_middle_y), (tokens_left_x - CONNECTOR_GAP, tokens_middle_y)]
-    )
-
-    # (b) -> (c): one row of the tensor is the token whose encoding panel (c) follows
-    _, tokens_bottom_y = inches_point(figure, axes_tokens, tokens_anchors["bottom"])
-    draw_connector(figure, [(token_row_x, tokens_bottom_y - CONNECTOR_GAP), (token_row_x, token_row_y)])
-
-    # (c) -> (d): the encoded token takes its slot in the input sequence
-    encoding_x, encoding_y = inches_point(figure, axes_token_encoding, token_encoding_anchors["bottom"])
-    slot_x, slot_y = inches_point(figure, axes_sequence, sequence_anchors["example_top"])
-    draw_connector(
-        figure,
+        axes,
         [
-            (encoding_x, encoding_y),
-            (encoding_x, encoding_y - ENCODING_TO_SEQUENCE_DROP),
-            (slot_x, encoding_y - ENCODING_TO_SEQUENCE_DROP),
-            (slot_x, slot_y + 0.03),
+            (sequence_right_x + 0.05, sequence_middle_y),
+            (SEQUENCE_TO_ENCODER_X, sequence_middle_y),
+            (SEQUENCE_TO_ENCODER_X, TRUNK_Y),
+            (ENCODER_RIGHT, TRUNK_Y),
         ],
     )
 
-    # (d) -> (e): the sequence enters the first encoder block from below
-    sequence_left_x, sequence_middle_y = inches_point(figure, axes_sequence, sequence_anchors["left"])
-    encoder_x, encoder_y = inches_point(figure, axes_encoder, encoder_anchors["input"])
-    draw_connector(
-        figure,
-        [
-            (sequence_left_x - CONNECTOR_GAP, sequence_middle_y),
-            (encoder_x, sequence_middle_y),
-            (encoder_x, encoder_y),
-        ],
-    )
-
-    top_label_height = INPUT_RECTANGLE[1] + INPUT_RECTANGLE[3] + 0.05
-    add_panel_label(figure, INPUT_RECTANGLE[0], top_label_height, "(a)")
-    add_panel_label(figure, axes_tokens.get_position().x0 * FIGURE_WIDTH, top_label_height, "(b)")
-    encoding_left_x, encoding_top_y = inches_point(
-        figure, axes_token_encoding, token_encoding_anchors["top_left"]
-    )
-    add_panel_label(figure, encoding_left_x - 0.55, encoding_top_y - 0.1, "(c)")
-    _, sequence_top_y = inches_point(figure, axes_sequence, sequence_anchors["top_left"])
-    add_panel_label(figure, sequence_left_x, sequence_top_y + 0.08, "(d)")
-    encoder_bounds = axes_encoder.get_position()
-    add_panel_label(figure, encoder_bounds.x0 * FIGURE_WIDTH, encoder_bounds.y1 * FIGURE_HEIGHT - 0.3, "(e)")
+    add_panel_label(axes, left, bottom + height + 0.05, "(a)")
+    add_panel_label(axes, tokens_anchors["left"][0], bottom + height + 0.05, "(b)")
+    add_panel_label(axes, SEQUENCE_LEFT, sequence_anchors["top"] + 0.12, "(c)")
+    add_panel_label(axes, encoder_anchors["top_left"][0], encoder_anchors["top_left"][1] + 0.05, "(d)")
 
     figure.savefig(OUTPUT_PATH, bbox_inches="tight")
     print("saved", OUTPUT_PATH)
